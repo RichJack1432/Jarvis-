@@ -14,25 +14,25 @@ import 'package:torch_light/torch_light.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
-const kModel = 'claude-haiku-5-5';
+const kModel = 'gemini-flash-latest';
 
-Map<String, dynamic> tool(String n, String d, Map<String, dynamic> props, List<String> req) => {
+Map<String, dynamic> fn(String n, String d, Map<String, dynamic> props, List<String> req) => {
       'name': n,
       'description': d,
-      'input_schema': {'type': 'object', 'properties': props, 'required': req},
+      'parameters': {'type': 'OBJECT', 'properties': props, 'required': req},
     };
 
 final kTools = <Map<String, dynamic>>[
-  tool('set_alarm', 'Set an alarm for a time of day (24-hour format).',
-      {'hour': {'type': 'integer'}, 'minute': {'type': 'integer'}, 'label': {'type': 'string'}}, ['hour', 'minute']),
-  tool('set_timer', 'Start a countdown timer.', {'seconds': {'type': 'integer'}, 'label': {'type': 'string'}}, ['seconds']),
-  tool('call_number', 'Open the phone dialer with a phone number.', {'number': {'type': 'string'}}, ['number']),
-  tool('send_text', 'Open the messages app with a prefilled text.',
-      {'number': {'type': 'string'}, 'message': {'type': 'string'}}, ['number', 'message']),
-  tool('open_url', 'Open a website.', {'url': {'type': 'string'}}, ['url']),
-  tool('web_search', 'Search Google for something.', {'query': {'type': 'string'}}, ['query']),
-  tool('navigate', 'Show a place or directions in Google Maps.', {'place': {'type': 'string'}}, ['place']),
-  tool('flashlight', 'Turn the flashlight on or off.', {'on': {'type': 'boolean'}}, ['on']),
+  fn('set_alarm', 'Set an alarm for a time of day (24-hour format).',
+      {'hour': {'type': 'INTEGER'}, 'minute': {'type': 'INTEGER'}, 'label': {'type': 'STRING'}}, ['hour', 'minute']),
+  fn('set_timer', 'Start a countdown timer.', {'seconds': {'type': 'INTEGER'}, 'label': {'type': 'STRING'}}, ['seconds']),
+  fn('call_number', 'Open the phone dialer with a phone number.', {'number': {'type': 'STRING'}}, ['number']),
+  fn('send_text', 'Open the messages app with a prefilled text.',
+      {'number': {'type': 'STRING'}, 'message': {'type': 'STRING'}}, ['number', 'message']),
+  fn('open_url', 'Open a website.', {'url': {'type': 'STRING'}}, ['url']),
+  fn('web_search', 'Search Google for something.', {'query': {'type': 'STRING'}}, ['query']),
+  fn('navigate', 'Show a place or directions in Google Maps.', {'place': {'type': 'STRING'}}, ['place']),
+  fn('flashlight', 'Turn the flashlight on or off.', {'on': {'type': 'BOOLEAN'}}, ['on']),
 ];
 
 Future<String> openUri(Uri u) async {
@@ -108,9 +108,9 @@ class _HomeState extends State<Home> {
   PorcupineManager? pm;
   final history = <Map<String, dynamic>>[];
   final log = <MapEntry<bool, String>>[];
-  String status = 'Starting…';
+  String status = 'Starting...';
   bool busy = false;
-  String anthropicKey = '';
+  String apiKey = '';
   String picoKey = '';
 
   @override
@@ -129,9 +129,9 @@ class _HomeState extends State<Home> {
 
   Future<void> _boot() async {
     final p = await SharedPreferences.getInstance();
-    anthropicKey = p.getString('anthropic') ?? '';
+    apiKey = p.getString('gemini') ?? '';
     picoKey = p.getString('pico') ?? '';
-    if (anthropicKey.isEmpty || picoKey.isEmpty) {
+    if (apiKey.isEmpty || picoKey.isEmpty) {
       _setStatus('Add your keys with the gear icon');
       WidgetsBinding.instance.addPostFrameCallback((_) => _settings());
     } else {
@@ -150,6 +150,10 @@ class _HomeState extends State<Home> {
     await tts.setPitch(0.8);
     await tts.setSpeechRate(0.5);
     await stt.initialize();
+    if (picoKey.toLowerCase() == 'none') {
+      _setStatus('Tap the orb to talk');
+      return;
+    }
     try {
       await pm?.delete();
       pm = await PorcupineManager.fromBuiltInKeywords(
@@ -159,9 +163,9 @@ class _HomeState extends State<Home> {
         errorCallback: (PorcupineException e) => _setStatus('Wake word error: ${e.message}'),
       );
       await pm!.start();
-      _setStatus('Say “Hey Jarvis”');
+      _setStatus('Say Hey Jarvis, or tap the orb');
     } on PorcupineException catch (e) {
-      _setStatus('Wake word error: ${e.message}');
+      _setStatus('Wake word error. Tap the orb to talk');
     }
   }
 
@@ -183,37 +187,45 @@ class _HomeState extends State<Home> {
 
   Future<String> _ask(String text) async {
     if (history.length > 30) history.clear();
-    history.add({'role': 'user', 'content': text});
+    history.add({'role': 'user', 'parts': [{'text': text}]});
     final system = 'You are JARVIS, a witty, loyal voice assistant like the AI from Iron Man. '
         'Your replies are spoken aloud: keep them to 1-3 short sentences, plain text, no markdown or emojis. '
         'Use the tools to control the phone when asked. The current local date and time is ${DateTime.now()}. '
         'For alarms, work out the exact hour and minute.';
     for (var i = 0; i < 5; i++) {
       final res = await http.post(
-        Uri.parse('https://api.anthropic.com/v1/messages'),
-        headers: {'x-api-key': anthropicKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json'},
-        body: jsonEncode({'model': kModel, 'max_tokens': 400, 'system': system, 'tools': kTools, 'messages': history}),
+        Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/$kModel:generateContent'),
+        headers: {'x-goog-api-key': apiKey, 'content-type': 'application/json'},
+        body: jsonEncode({
+          'systemInstruction': {'parts': [{'text': system}]},
+          'tools': [{'functionDeclarations': kTools}],
+          'contents': history,
+        }),
       );
       if (res.statusCode != 200) {
         history.removeLast();
         throw Exception('API ${res.statusCode}: ${utf8.decode(res.bodyBytes)}');
       }
       final data = jsonDecode(utf8.decode(res.bodyBytes));
-      final content = data['content'] as List;
-      history.add({'role': 'assistant', 'content': content});
-      final uses = content.where((b) => b['type'] == 'tool_use').toList();
-      if (uses.isEmpty) {
-        return content.where((b) => b['type'] == 'text').map((b) => b['text']).join(' ').toString();
+      final cands = data['candidates'] as List?;
+      if (cands == null || cands.isEmpty) return 'Sorry, I have no answer for that.';
+      final content = cands[0]['content'] as Map<String, dynamic>?;
+      final parts = (content?['parts'] as List?) ?? [];
+      history.add({'role': 'model', 'parts': parts});
+      final calls = parts.where((p) => p['functionCall'] != null).toList();
+      if (calls.isEmpty) {
+        final t = parts.where((p) => p['text'] != null).map((p) => p['text']).join(' ').toString();
+        return t.isEmpty ? 'Done.' : t;
       }
       final results = <Map<String, dynamic>>[];
-      for (final u in uses) {
+      for (final c in calls) {
+        final fc = c['functionCall'];
+        final out = await runTool(fc['name'], Map<String, dynamic>.from(fc['args'] ?? {}));
         results.add({
-          'type': 'tool_result',
-          'tool_use_id': u['id'],
-          'content': await runTool(u['name'], Map<String, dynamic>.from(u['input'])),
+          'functionResponse': {'name': fc['name'], 'response': {'result': out}}
         });
       }
-      history.add({'role': 'user', 'content': results});
+      history.add({'role': 'user', 'parts': results});
     }
     return 'Done.';
   }
@@ -223,15 +235,15 @@ class _HomeState extends State<Home> {
     busy = true;
     try {
       await pm?.stop();
-      _setStatus('Listening…');
+      _setStatus('Listening...');
       await tts.speak('Yes?');
       final said = await _listenOnce();
       if (said.trim().isNotEmpty) {
         _add(true, said);
-        _setStatus('Thinking…');
+        _setStatus('Thinking...');
         final reply = await _ask(said);
         _add(false, reply);
-        _setStatus('Speaking…');
+        _setStatus('Speaking...');
         await tts.speak(reply);
       }
     } catch (e) {
@@ -241,14 +253,12 @@ class _HomeState extends State<Home> {
     busy = false;
     try {
       await pm?.start();
-      _setStatus('Say “Hey Jarvis”');
-    } catch (e) {
-      _setStatus('Please restart the app');
-    }
+    } catch (e) {}
+    _setStatus(picoKey.toLowerCase() == 'none' ? 'Tap the orb to talk' : 'Say Hey Jarvis, or tap the orb');
   }
 
   void _settings() {
-    final a = TextEditingController(text: anthropicKey);
+    final a = TextEditingController(text: apiKey);
     final b = TextEditingController(text: picoKey);
     showDialog(
       context: context,
@@ -256,16 +266,16 @@ class _HomeState extends State<Home> {
       builder: (ctx) => AlertDialog(
         title: const Text('Keys'),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
-          TextField(controller: a, decoration: const InputDecoration(labelText: 'Anthropic API key')),
-          TextField(controller: b, decoration: const InputDecoration(labelText: 'Picovoice access key')),
+          TextField(controller: a, decoration: const InputDecoration(labelText: 'Google Gemini API key')),
+          TextField(controller: b, decoration: const InputDecoration(labelText: 'Picovoice key (or none)')),
         ]),
         actions: [
           TextButton(
             onPressed: () async {
               final p = await SharedPreferences.getInstance();
-              anthropicKey = a.text.trim();
+              apiKey = a.text.trim();
               picoKey = b.text.trim();
-              await p.setString('anthropic', anthropicKey);
+              await p.setString('gemini', apiKey);
               await p.setString('pico', picoKey);
               if (ctx.mounted) Navigator.pop(ctx);
               await _start();
